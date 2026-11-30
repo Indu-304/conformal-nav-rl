@@ -18,6 +18,28 @@ making the agent freeze.
 Each episode ends in exactly one outcome: **collision**, **completion** (turn finished / merge zone
 cleared), or **timeout** (the agent stalled until the time limit).
 
+## Baselines
+
+- **Rule-based.** The intersection policy uses gap acceptance: it enters only if it can clear the
+  conflict zone before any other vehicle reaches it, and otherwise waits at the entry. The ego's
+  left turn has the lowest right-of-way, so cross-traffic never yields to it. The merge policy
+  moves to the left lane to make room for ramp traffic and keeps a 1.5 s headway.
+- **PPO.** An MLP policy trained with Stable-Baselines3 on the Kinematics observation (ego + 14
+  nearest vehicles).
+
+## Traffic shift stress tests
+
+Policies are trained on nominal traffic and evaluated on traffic that is more aggressive than at
+training time, an out-of-distribution test. The levels are defined in
+[`configs/shifts.yaml`](configs/shifts.yaml). The
+wrapper scales each surrounding driver's IDM/MOBIL parameters:
+
+| Level | Time headway | Jam distance | Acceleration | Cut-in braking imposed | Sudden brake/accel spikes |
+|---|---|---|---|---|---|
+| nominal | 1.0× | 1.0× | 1.0× | 1.0× | none |
+| mild | 0.6× | 0.7× | 1.3× | 2.0× | 2% per vehicle per second |
+| severe | 0.3× | 0.5× | 1.6× | 3.0× | 5% per vehicle per second |
+
 ## Setup
 
 Requires Python 3.10–3.13.
@@ -34,30 +56,70 @@ pytest -q
 python scripts/run_baseline.py                        # train + evaluate PPO on the intersection
 python scripts/run_baseline.py --scenario merge
 python scripts/run_baseline.py --watch-every 1000     # live demo window during training
+python scripts/benchmark.py --scenario intersection --seeds 0 1 2   # multi-seed comparison
+python scripts/benchmark.py --scenario intersection --reuse --shifts nominal mild severe
 ```
 
 Models and metrics are written to `runs/<scenario>/`. The notebook
 [`notebooks/01_baseline.ipynb`](notebooks/01_baseline.ipynb) walks through environment inspection,
-reference policies, training, evaluation and GIF replays.
+baselines, training, evaluation and GIF replays.
 
-All runs are seeded. Evaluation seeds are disjoint from training seeds, and every policy is evaluated
-on the same set of traffic scenarios.
+All runs are seeded. Evaluation seeds are disjoint from training seeds, every policy is evaluated
+on the same set of traffic scenarios, and the rule-based policy was tuned on a separate set of seeds.
 
 ## Results
 
-PPO, 5k training steps, 20 evaluation episodes, seed 42:
+Mean ± std over 3 seeds, 100 evaluation episodes per seed, PPO trained for 30k steps.
+Reproduce with `python scripts/benchmark.py --scenario <intersection|merge>`.
 
-| Scenario | Policy | Collision | Completion | Timeout | Avg speed (m/s) |
-|---|---|---|---|---|---|
-| Intersection | Always `SLOWER` | 0% | 0% | 100% | 0.5 |
-| Intersection | Always `FASTER` | 30% | 70% | 0% | 8.8 |
-| Intersection | PPO | 30% | 70% | 0% | 8.8 |
-| Merge | Always `IDLE` | 100% | 0% | 0% | 27.9 |
-| Merge | PPO | 20% | 80% | 0% | 20.3 |
+**Intersection** (`intersection-v0`, 20 s episodes)
 
-On the intersection, PPO converges to the aggressive "always accelerate" policy: under the default
-reward, the speed bonus outweighs the expected collision penalty. This reward-driven risk-taking is
-the failure mode that motivates an explicit safety layer.
+| Policy | Collision | Completion | Timeout | Avg speed (m/s) |
+|---|---|---|---|---|
+| Always `FASTER` | 49% ± 7% | 51% ± 7% | 0% | 8.61 ± 0.05 |
+| Rule-based | 6% ± 1% | 39% ± 2% | 54% ± 2% | 3.14 ± 0.08 |
+| PPO | 49% ± 6% | 51% ± 6% | 0% | 8.60 ± 0.05 |
+
+**Merge** (`merge-v0`)
+
+| Policy | Collision | Completion | Timeout | Avg speed (m/s) |
+|---|---|---|---|---|
+| Always `IDLE` | 100% | 0% | 0% | 28.29 ± 0.06 |
+| Rule-based | 21% ± 5% | 79% ± 5% | 0% | 21.66 ± 0.16 |
+| PPO | 6% ± 3% | 94% ± 3% | 0% | 20.40 ± 0.01 |
+
+**Findings**
+
+- On the merge, PPO learns a strong policy that beats the hand-written rule on both safety and
+  completion.
+- On the intersection, PPO converges to the "always accelerate" policy. Under the default reward,
+  the speed bonus outweighs the expected collision penalty. The rule-based policy has the opposite
+  failure: it is safe but freezes in over half of the episodes, waiting for a gap in dense traffic.
+- Reward tuning alone does not resolve this. Raising the collision penalty to −20 (single seed,
+  30k steps) lowers collisions to 23%, but timeouts rise to 49% and completion falls to 28%. That
+  is worse than the rule-based policy on both counts. A bigger penalty trades crashes for freezing
+  instead of teaching the agent when it is safe to go, which motivates a separate safety layer.
+
+### Under traffic shift
+
+Same models and seeds, evaluated on more aggressive traffic (collision / completion / timeout):
+
+| Scenario | Policy | Nominal | Mild | Severe |
+|---|---|---|---|---|
+| Intersection | Rule-based | 6% / 39% / 54% | 20% / 40% / 39% | **43%** / 38% / 19% |
+| Intersection | PPO | 49% / 51% / 0% | 50% / 50% / 0% | 50% / 50% / 0% |
+| Merge | Rule-based | 21% / 79% / 0% | 1% / 99% / 0% | 2% / 98% / 0% |
+| Merge | PPO | 6% / 94% / 0% | 1% / 99% / 0% | 6% / 94% / 0% |
+
+- **Intersection:** the rule-based policy's collision rate rises sevenfold, from 6% to 43%. Its
+  gap acceptance assumes that other drivers keep a constant speed, and aggressive acceleration
+  and sudden speed changes break that assumption. PPO is unchanged only because it was already
+  ignoring gaps. A safety layer needs margins that grow when other drivers start to behave
+  unexpectedly.
+- **Merge:** the current shift levels make the merge *easier* for both policies. The likely
+  cause is that the ramp vehicle accelerates harder and clears the merge zone before the ego
+  arrives. A merge-specific stress test, for example sudden braking by the ego's leader, is
+  needed.
 
 ## Project structure
 
@@ -66,6 +128,8 @@ configs/            scenario, environment and PPO hyperparameters (YAML)
 src/conformal_nav/
   envs.py           environment factory and per-scenario success checks
   evaluation.py     policy-agnostic evaluation loop and metrics
+  policies.py       rule-based baselines
+  shifts.py         traffic distribution shift wrapper
   training.py       PPO training with optional live demo callback
   viz.py            episode recording to GIF
 scripts/            command-line entry points

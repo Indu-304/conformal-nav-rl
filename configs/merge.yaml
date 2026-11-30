@@ -36,7 +36,8 @@ ppo:
 train:
   total_timesteps: 20000
   n_envs: 4
+  vec_env: subproc
 
 eval:
-  n_episodes: 50
+  n_episodes: 100
   seed_offset: 10000

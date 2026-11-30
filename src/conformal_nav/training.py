@@ -7,6 +7,7 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.utils import set_random_seed
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
 from conformal_nav.envs import is_success, make_env
 
@@ -65,8 +66,13 @@ def train_ppo(
     # Seeds python, numpy and torch RNGs in one call.
     set_random_seed(seed)
 
-    # Parallel in-process envs give PPO more diverse rollouts; env i is seeded with seed+i.
-    train_env = make_vec_env(lambda: make_env(cfg), n_envs=cfg["train"]["n_envs"], seed=seed)
+    # Parallel envs give PPO more diverse rollouts; env i is seeded with seed+i.
+    # "subproc" steps each env in its own process (one CPU core each).
+    vec_env_cls = SubprocVecEnv if cfg["train"].get("vec_env") == "subproc" else DummyVecEnv
+    train_env = make_vec_env(
+        make_env, n_envs=cfg["train"]["n_envs"], seed=seed, env_kwargs={"cfg": cfg},
+        vec_env_cls=vec_env_cls,
+    )
 
     # Small MLPs run faster on CPU than on MPS (transfer overhead dominates).
     model = PPO("MlpPolicy", train_env, seed=seed, device="cpu", verbose=verbose, **cfg["ppo"])
@@ -74,5 +80,6 @@ def train_ppo(
     t0 = time.time()
     callback = LiveDemoCallback(cfg, watch_every, seed=seed + 999) if watch_every else None
     model.learn(total_timesteps=total_timesteps, callback=callback)
+    train_env.close()
     print(f"Trained {total_timesteps} steps in {time.time() - t0:.0f}s")
     return model

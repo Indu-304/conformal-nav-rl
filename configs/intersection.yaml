@@ -18,13 +18,13 @@ env_config:
     longitudinal: true
     lateral: false                # route is fixed; agent only controls speed
     target_speeds: [0, 4.5, 9]    # m/s
-  duration: 13                    # seconds (= policy steps at 1 Hz)
+  duration: 20                    # seconds (= policy steps at 1 Hz); 13 s default leaves no time to yield
   destination: o1                 # left turn
   simulation_frequency: 15
   policy_frequency: 1
   initial_vehicle_count: 10
   spawn_probability: 0.6
-  collision_reward: -5
+  collision_reward: -5            # env default; -20 halves crashes but ~50% of episodes freeze
   high_speed_reward: 1
   arrived_reward: 1
   reward_speed_range: [7.0, 9.0]
@@ -44,7 +44,8 @@ ppo:
 train:
   total_timesteps: 20000
   n_envs: 4
+  vec_env: subproc                # one process per env (~2x faster on 4+ cores)
 
 eval:
-  n_episodes: 50
+  n_episodes: 100
   seed_offset: 10000              # eval seeds never overlap training seeds

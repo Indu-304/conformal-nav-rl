@@ -1,23 +1,32 @@
 """Environment factory and scenario-specific success checks."""
 
 import copy
+import warnings
 
 import gymnasium as gym
 import highway_env  # noqa: F401  (registers intersection-v0, merge-v0, ...)
+
+from conformal_nav.shifts import TrafficShiftWrapper, load_shift
+
+# intersection-v0 is pinned on purpose. Must come after the gymnasium import, which adds its own filter.
+warnings.filterwarnings("ignore", message=".*is out of date.*")
 
 # merge-v0 terminates once the ego passes this x-coordinate (end of the merge zone).
 MERGE_END_X = 370.0
 
 
-def make_env(cfg: dict, render_mode: str | None = None) -> gym.Env:
-    """Build a configured highway-env environment from a loaded YAML config."""
+def make_env(cfg: dict, render_mode: str | None = None, shift: str = "nominal") -> gym.Env:
+    """Build a configured highway-env environment, optionally with shifted surrounding traffic."""
     env_config = copy.deepcopy(cfg["env_config"])
     # Without this, highway-env opens a (frozen) pygame window even for rgb_array rendering.
     env_config.setdefault("offscreen_rendering", render_mode != "human")
     kwargs = {"config": env_config, "render_mode": render_mode}
     if cfg.get("max_episode_steps"):
         kwargs["max_episode_steps"] = cfg["max_episode_steps"]
-    return gym.make(cfg["env_id"], **kwargs)
+    env = gym.make(cfg["env_id"], **kwargs)
+
+    traffic_shift = load_shift(shift)
+    return env if traffic_shift.is_nominal() else TrafficShiftWrapper(env, traffic_shift)
 
 
 def is_success(env: gym.Env, scenario: str) -> bool:
