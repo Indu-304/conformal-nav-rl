@@ -18,6 +18,7 @@ class TrafficShift:
     comfort_acc: float = 1.0                   # how hard drivers accelerate
     lane_change_braking_imposed: float = 1.0   # how hard a cut-in may force others to brake
     spike_prob: float = 0.0                    # per vehicle per policy step: sudden brake/accel
+    leader_brake_prob: float = 0.0             # per policy step: the ego's leader brakes hard
 
     def is_nominal(self) -> bool:
         return self == TrafficShift()
@@ -76,18 +77,35 @@ class TrafficShiftWrapper(gym.Wrapper):
 
     def _inject_spikes(self) -> list[tuple]:
         """Override a few vehicles' IDM targets for one policy step (~1 s)."""
-        if self.shift.spike_prob <= 0:
-            return []
         spiked = []
         for v in self._others():
             if self._rng.random() >= self.shift.spike_prob:
                 continue
-            original = (v.target_speed, v.COMFORT_ACC_MAX)
             if self._rng.random() < 0.5:
-                # IDM free-road term saturates at -ACC_MAX; nonzero since merge-v0's reward divides by it
-                v.target_speed = 1.0
+                spiked.append(self._brake(v))
             else:
+                original = (v.target_speed, v.COMFORT_ACC_MAX)
                 v.target_speed = v.lane.speed_limit
                 v.COMFORT_ACC_MAX = v.ACC_MAX
-            spiked.append((v, v.target_speed, *original))
+                spiked.append((v, v.target_speed, *original))
+
+        # Targeted disruption: rear-end risk is what makes merges dangerous.
+        if self._rng.random() < self.shift.leader_brake_prob:
+            leader = self._ego_leader(max_gap=40.0)
+            if leader is not None and all(leader is not s[0] for s in spiked):
+                spiked.append(self._brake(leader))
         return spiked
+
+    def _brake(self, v: IDMVehicle) -> tuple:
+        original = (v.target_speed, v.COMFORT_ACC_MAX)
+        # IDM free-road term saturates at -ACC_MAX; nonzero since merge-v0's reward divides by it
+        v.target_speed = 1.0
+        return (v, v.target_speed, *original)
+
+    def _ego_leader(self, max_gap: float) -> IDMVehicle | None:
+        base = self.env.unwrapped
+        ego = base.vehicle
+        front, _ = base.road.neighbour_vehicles(ego, ego.lane_index)
+        if isinstance(front, IDMVehicle) and ego.lane_distance_to(front) < max_gap:
+            return front
+        return None

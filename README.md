@@ -34,11 +34,11 @@ training time, an out-of-distribution test. The levels are defined in
 [`configs/shifts.yaml`](configs/shifts.yaml). The
 wrapper scales each surrounding driver's IDM/MOBIL parameters:
 
-| Level | Time headway | Jam distance | Acceleration | Cut-in braking imposed | Sudden brake/accel spikes |
-|---|---|---|---|---|---|
-| nominal | 1.0× | 1.0× | 1.0× | 1.0× | none |
-| mild | 0.6× | 0.7× | 1.3× | 2.0× | 2% per vehicle per second |
-| severe | 0.3× | 0.5× | 1.6× | 3.0× | 5% per vehicle per second |
+| Level | Time headway | Jam distance | Acceleration | Cut-in braking imposed | Sudden brake/accel spikes | Ego's leader brakes hard |
+|---|---|---|---|---|---|---|
+| nominal | 1.0× | 1.0× | 1.0× | 1.0× | none | none |
+| mild | 0.6× | 0.7× | 1.3× | 2.0× | 2% per vehicle per second | 10% per second |
+| severe | 0.3× | 0.5× | 1.6× | 3.0× | 5% per vehicle per second | 30% per second |
 
 ## Setup
 
@@ -106,20 +106,23 @@ Same models and seeds, evaluated on more aggressive traffic (collision / complet
 
 | Scenario | Policy | Nominal | Mild | Severe |
 |---|---|---|---|---|
-| Intersection | Rule-based | 6% / 39% / 54% | 20% / 40% / 39% | **43%** / 38% / 19% |
-| Intersection | PPO | 49% / 51% / 0% | 50% / 50% / 0% | 50% / 50% / 0% |
-| Merge | Rule-based | 21% / 79% / 0% | 1% / 99% / 0% | 2% / 98% / 0% |
-| Merge | PPO | 6% / 94% / 0% | 1% / 99% / 0% | 6% / 94% / 0% |
+| Intersection | Rule-based | 6% / 39% / 54% | 20% / 39% / 41% | **43%** / 36% / 21% |
+| Intersection | PPO | 49% / 51% / 0% | 51% / 49% / 0% | 53% / 47% / 0% |
+| Merge | Rule-based | 21% / 79% / 0% | 15% / 85% / 0% | **47%** / 53% / 0% |
+| Merge | PPO | 6% / 94% / 0% | 17% / 83% / 0% | **42%** / 58% / 0% |
 
 - **Intersection:** the rule-based policy's collision rate rises sevenfold, from 6% to 43%. Its
   gap acceptance assumes that other drivers keep a constant speed, and aggressive acceleration
-  and sudden speed changes break that assumption. PPO is unchanged only because it was already
-  ignoring gaps. A safety layer needs margins that grow when other drivers start to behave
-  unexpectedly.
-- **Merge:** the current shift levels make the merge *easier* for both policies. The likely
-  cause is that the ramp vehicle accelerates harder and clears the merge zone before the ego
-  arrives. A merge-specific stress test, for example sudden braking by the ego's leader, is
-  needed.
+  and sudden speed changes break that assumption. PPO barely changes, because it was already
+  ignoring gaps.
+- **Merge:** PPO's collision rate rises sevenfold, from 6% to 42%. Almost all merge crashes are
+  rear-end collisions with the vehicle directly ahead, often the ramp vehicle right after it
+  cuts in, so sudden braking by that leader is the decisive stress. Driver aggressiveness on its
+  own makes the merge *easier*, because faster-accelerating leaders open larger gaps. That is why
+  leader braking is part of the shift levels.
+- In both scenarios, a policy that is safe on nominal traffic fails once other drivers depart
+  from the behavior it implicitly assumes. A safety layer needs margins that grow when
+  predictions start to fail.
 
 ## Project structure
 

@@ -51,3 +51,17 @@ def test_spikes_are_reproducible():
     assert spikes_a == spikes_b and sum(spikes_a) > 0
     for a, b in zip(speeds_a, speeds_b):
         np.testing.assert_allclose(a, b)
+
+
+def test_leader_brake_targets_vehicle_ahead_of_ego():
+    env = TrafficShiftWrapper(make_env(load_config("merge")), TrafficShift(leader_brake_prob=1.0))
+    env.reset(seed=0)
+    for _ in range(15):
+        leader = env._ego_leader(max_gap=40.0)
+        _, _, terminated, truncated, info = env.step(1)
+        if leader is not None:
+            assert info["spikes"] == 1
+            return
+        if terminated or truncated:
+            break
+    pytest.fail("ego never had a leader within 40 m")
