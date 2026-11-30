@@ -6,6 +6,7 @@ Usage:
     python scripts/benchmark.py --scenario intersection --seeds 0 1 2
     python scripts/benchmark.py --scenario merge --reuse      # evaluate saved models, skip training
     python scripts/benchmark.py --reuse --shifts nominal mild severe
+    python scripts/benchmark.py --reuse --shifts nominal severe --shield   # + shielded PPO
 """
 
 import argparse
@@ -19,11 +20,14 @@ from conformal_nav.config import load_config
 from conformal_nav.envs import make_env
 from conformal_nav.evaluation import evaluate
 from conformal_nav.policies import make_rule_policy
+from conformal_nav.shield import SafetyShield
 from conformal_nav.training import train_ppo
+from conformal_nav.trajectories import TrajectoryRecorder
 
-METRICS = ["collision_rate", "completion_rate", "timeout_rate", "avg_speed", "avg_return"]
+METRICS = ["collision_rate", "completion_rate", "timeout_rate", "avg_speed", "intervention_rate"]
 # Constant reference policies: the two extremes of the safety/efficiency trade-off.
 REFERENCE = {"intersection": ("always FASTER", 2), "merge": ("always IDLE", 1)}
+SHIELDS = {"point": "PPO + point shield", "split": "PPO + split-CP shield", "aci": "PPO + ACI shield"}
 
 
 def parse_args():
@@ -34,6 +38,7 @@ def parse_args():
     p.add_argument("--eval-episodes", type=int, default=None)
     p.add_argument("--reuse", action="store_true", help="Load saved PPO models when available")
     p.add_argument("--shifts", nargs="+", default=["nominal"], help="Levels from configs/shifts.yaml")
+    p.add_argument("--shield", action="store_true", help="Also evaluate PPO with safety shields")
     p.add_argument("--out", default="runs")
     return p.parse_args()
 
@@ -47,7 +52,7 @@ def get_model(cfg: dict, seed: int, timesteps: int, path: Path, reuse: bool) -> 
 
 
 def format_table(summary: dict) -> str:
-    header = "| Traffic | Policy | Collision | Completion | Timeout | Avg speed (m/s) | Return |"
+    header = "| Traffic | Policy | Collision | Completion | Timeout | Avg speed (m/s) | Shield override |"
     lines = [header, "|---|---|---|---|---|---|---|"]
     for (shift, name), stats in summary.items():
         cells = []
@@ -68,7 +73,9 @@ def main():
     out_dir = Path(args.out) / scenario
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    envs = {shift: make_env(cfg, shift=shift) for shift in args.shifts}
+    sample_every = load_config("predictor")["sample_every"]
+    # The recorder only logs vehicle states; it doesn't change the dynamics of any policy.
+    envs = {s: TrajectoryRecorder(make_env(cfg, shift=s), sample_every) for s in args.shifts}
     ref_name, ref_action = REFERENCE[scenario]
     per_seed: dict[tuple[str, str], list[dict]] = {}
 
@@ -77,27 +84,33 @@ def main():
         # Non-overlapping episode blocks per seed, so the std reflects different traffic.
         eval_seed = cfg["eval"]["seed_offset"] + seed * n_eval
         for shift, env in envs.items():
+            ppo = lambda o, m=model: int(m.predict(o, deterministic=True)[0])  # noqa: E731
             policies = {
                 ref_name: lambda o: ref_action,
                 "Rule-based": make_rule_policy(env, scenario),
-                "PPO": lambda o, m=model: int(m.predict(o, deterministic=True)[0]),
+                "PPO": ppo,
             }
+            if args.shield:
+                policies |= {label: SafetyShield(ppo, env, scenario, mode, args.out)
+                             for mode, label in SHIELDS.items()}
             for name, policy in policies.items():
                 m = evaluate(policy, env, scenario, n_eval, eval_seed)
+                m["intervention_rate"] = getattr(policy, "intervention_rate", 0.0)
                 per_seed.setdefault((shift, name), []).append(m)
-                print(f"seed {seed} | {shift:<8} | {name:<14} collision {m['collision_rate']:.0%}  "
-                      f"completion {m['completion_rate']:.0%}  timeout {m['timeout_rate']:.0%}",
-                      flush=True)
+                print(f"seed {seed} | {shift:<8} | {name:<22} collision {m['collision_rate']:.0%}  "
+                      f"completion {m['completion_rate']:.0%}  timeout {m['timeout_rate']:.0%}  "
+                      f"override {m['intervention_rate']:.0%}", flush=True)
 
     summary = {
         key: {k: (float(np.mean([r[k] for r in runs])), float(np.std([r[k] for r in runs])))
               for k in METRICS}
         for key, runs in per_seed.items()
     }
-    print(f"\n{cfg['env_id']} | {len(args.seeds)} seeds x {n_eval} episodes | PPO {timesteps} steps\n")
+    trained = "reused saved PPO models" if args.reuse else f"PPO {timesteps} steps"
+    print(f"\n{cfg['env_id']} | {len(args.seeds)} seeds x {n_eval} episodes | {trained}\n")
     print(format_table(summary))
 
-    suffix = "" if args.shifts == ["nominal"] else "_shifts"
+    suffix = ("" if args.shifts == ["nominal"] else "_shifts") + ("_shield" if args.shield else "")
     with open(out_dir / f"benchmark{suffix}.json", "w") as f:
         json.dump({"seeds": args.seeds, "timesteps": timesteps, "eval_episodes": n_eval,
                    "summary": {f"{s}/{n}": v for (s, n), v in summary.items()},

@@ -68,6 +68,11 @@ def displacement_errors(pred: np.ndarray, y: np.ndarray) -> np.ndarray:
     return np.linalg.norm(pred - y, axis=-1)
 
 
+def axis_errors(pred: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Absolute along-track (x) and cross-track (y) error in the vehicle's frame: (N, F, 2)."""
+    return np.abs(pred - y)
+
+
 def save_predictor(model: TrajectoryGRU, path) -> None:
     hidden = model.gru.hidden_size
     torch.save({"state_dict": model.state_dict(), "n_future": model.n_future, "hidden": hidden}, path)

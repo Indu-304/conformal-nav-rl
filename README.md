@@ -60,6 +60,7 @@ python scripts/benchmark.py --scenario intersection --seeds 0 1 2   # multi-seed
 python scripts/benchmark.py --scenario intersection --reuse --shifts nominal mild severe
 python scripts/train_predictor.py --scenario intersection          # trajectory dataset + GRU
 python scripts/calibrate.py --scenario intersection                # conformal calibration
+python scripts/benchmark.py --scenario merge --reuse --shifts nominal severe --shield
 ```
 
 Models and metrics are written to `runs/<scenario>/`. The notebook
@@ -184,6 +185,83 @@ aggressive. At the severe intersection, misses rise from 10% to 16.5%. ACI keeps
 90% under every shift by widening the tube, by 46% at the severe intersection. That widened
 tube is the safety margin the shield will use.
 
+## Safety shield
+
+The shield wraps the PPO policy. At every decision (1 Hz) it does the following:
+
+1. **Forecast.** For each vehicle within 60 m, the GRU forecasts the next 2 s from the vehicle's
+   live 5 Hz history. Each forecast is wrapped in a box tube aligned with the vehicle's heading.
+   The tube is calibrated separately along-track and cross-track, because cross-track
+   uncertainty is much smaller and a round tube would flag every car in the adjacent lane.
+2. **Check.** The ego's path under the proposed action is rolled out with highway-env's own
+   speed controller along the ego's route. The action is unsafe if the ego footprint overlaps
+   any tube at any horizon.
+3. **Fall back.** If the proposed action is unsafe, the shield tries `IDLE`, then `SLOWER`,
+   then `BRAKE`. `BRAKE` is an emergency action outside the policy's action set that cuts the
+   target speed by 6 m/s per decision (about 5 m/s²). This matters on the merge, where the
+   policy's slowest discrete speed is still 20 m/s. If no candidate is fully safe, the shield
+   takes the one that stays clear longest.
+
+Three shield variants differ only in the tube size:
+
+| Variant | Tube |
+|---|---|
+| Point shield | none: the GRU forecast plus the vehicle footprint |
+| Split-CP shield | fixed split-conformal tube from nominal calibration |
+| ACI shield | adaptive tube, updated online as each forecast's 2 s outcome is observed |
+
+Results: mean ± std over 3 seeds × 100 episodes, same PPO models as above. Override is the
+fraction of decisions where the shield replaced the policy's action.
+
+**Merge**
+
+| Traffic | Policy | Collision | Completion | Timeout | Avg speed (m/s) | Override |
+|---|---|---|---|---|---|---|
+| nominal | Rule-based | 21% ± 5% | 79% ± 5% | 0% | 21.66 | – |
+| nominal | PPO | 6% ± 3% | 94% ± 3% | 0% | 20.40 | – |
+| nominal | PPO + point shield | 1% ± 0% | 99% ± 0% | 0% | 20.18 | 2% |
+| nominal | PPO + split-CP shield | **0%** | **100%** | 0% | 19.41 | 13% |
+| nominal | PPO + ACI shield | **0%** | **100%** | 0% | 19.34 | 19% |
+| severe | Rule-based | 47% ± 1% | 53% ± 1% | 0% | 21.48 | – |
+| severe | PPO | 42% ± 2% | 58% ± 2% | 0% | 20.27 | – |
+| severe | PPO + point shield | 30% ± 1% | 70% ± 1% | 0% | 19.77 | 7% |
+| severe | PPO + split-CP shield | 20% ± 2% | 78% ± 1% | 2% | 19.10 | 13% |
+| severe | PPO + ACI shield | **13% ± 1%** | **83% ± 3%** | 3% | 18.70 | 32% |
+
+**Intersection**
+
+| Traffic | Policy | Collision | Completion | Timeout | Avg speed (m/s) | Override |
+|---|---|---|---|---|---|---|
+| nominal | Rule-based | 6% ± 1% | 39% ± 2% | 54% ± 2% | 3.14 | – |
+| nominal | PPO | 49% ± 6% | 51% ± 6% | 0% | 8.60 | – |
+| nominal | PPO + point shield | 25% ± 1% | **61% ± 2%** | 14% | 6.49 | 23% |
+| nominal | PPO + split-CP shield | 18% ± 3% | 28% ± 1% | 54% | 3.46 | 59% |
+| nominal | PPO + ACI shield | 20% ± 4% | 29% ± 3% | 51% | 3.59 | 59% |
+| severe | Rule-based | 43% ± 1% | 36% ± 0% | 21% | 3.21 | – |
+| severe | PPO | 53% ± 4% | 47% ± 4% | 0% | 8.59 | – |
+| severe | PPO + point shield | 46% ± 4% | 49% ± 1% | 5% | 6.40 | 27% |
+| severe | PPO + split-CP shield | 52% ± 3% | 25% ± 5% | 22% | 3.75 | 53% |
+| severe | PPO + ACI shield | 55% ± 2% | 18% ± 2% | 27% | 3.13 | 63% |
+
+**Findings**
+
+- **Merge: uncertainty-aware margins pay off, and adaptive ones most of all.** Under severe
+  traffic, collisions fall monotonically from 42% (PPO) to 30% (point), 20% (split) and 13% (ACI),
+  while completion *rises* from 58% to 83% at a cost of about 1.5 m/s average speed. On nominal
+  traffic, both conformal shields eliminate collisions entirely. ACI earns its advantage under
+  shift by overriding more often (32% vs 13%) as its tube widens.
+- **Intersection: a point-forecast shield is the best trade-off; conformal tubes freeze.** The
+  point shield halves nominal collisions (49% → 25%) and raises completion to 61%, beating both
+  PPO and the rule-based policy on completion. Conformal tubes cut collisions a little further
+  (18–20%) but override 59% of decisions and time out in over half of the episodes. Dense,
+  crossing, non-yielding traffic leaves almost no gap that clears a 2 s tube with metres of
+  margin. Under severe shift, no shield helps: wider tubes make the ego hesitate at the entry
+  and get caught in the junction.
+- **Limitation.** The shield checks one 2 s step ahead with a fixed fallback order. It cannot
+  plan multi-step maneuvers such as committing to clear the junction. At intersections, a
+  conformal margin needs a planner that reasons about gaps over time, not just a per-step action
+  filter. This is the main open direction.
+
 ## Project structure
 
 ```
@@ -194,6 +272,7 @@ src/conformal_nav/
   evaluation.py     policy-agnostic evaluation loop and metrics
   policies.py       rule-based baselines
   predictor.py      GRU trajectory predictor and constant-velocity baseline
+  shield.py         prediction-based safety shield (point / split conformal / ACI margins)
   shifts.py         traffic distribution shift wrapper
   training.py       PPO training with optional live demo callback
   trajectories.py   sub-step trajectory recording and prediction samples

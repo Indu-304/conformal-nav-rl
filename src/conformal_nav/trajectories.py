@@ -34,10 +34,12 @@ class TrajectoryRecorder(gym.Wrapper):
         self.tracks: dict = {}       # vehicle -> list[(frame, state)]
         self.ego_track: dict = {}    # frame -> ego (x, y)
         self.frame = 0
+        self.episode = 0
 
     def reset(self, **kwargs):
         obs, info = self.env.reset(**kwargs)
         self.tracks, self.ego_track, self.frame, self._tick = {}, {}, 0, 0
+        self.episode += 1
         road = self.env.unwrapped.road
         physics_step = road.step
 

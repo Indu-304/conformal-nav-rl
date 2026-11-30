@@ -8,10 +8,11 @@ import numpy as np
 def tube_scores(errors: np.ndarray, scale: np.ndarray) -> np.ndarray:
     """Nonconformity score: how far the true trajectory leaves a tube around the forecast.
 
-    errors: (N, F) displacement per horizon; scale: (F,) typical error per horizon.
-    A sample with score <= q has its whole future inside the tube of radius q * scale.
+    errors: (N, ...) absolute errors, e.g. (N, F, 2) along/cross-track per horizon;
+    scale: matching typical error. A sample with score <= q stays inside the tube q * scale
+    at every horizon and along every axis.
     """
-    return (errors / scale).max(axis=1)
+    return (errors / scale).reshape(len(errors), -1).max(axis=1)
 
 
 def conformal_quantile(scores: np.ndarray, alpha: float) -> float:
