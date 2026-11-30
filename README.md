@@ -8,6 +8,13 @@ The project studies how learned driving policies trade off safety and efficiency
 uncertainty-aware safety filtering based on conformal prediction can reduce collisions without
 making the agent freeze.
 
+![PPO vs PPO + ACI shield on the merge under severe traffic shift](docs/assets/merge_severe_aci.gif)
+
+*Merge under severe traffic shift, same traffic in both panels. **Top:** plain PPO rear-ends a
+braking leader. **Bottom:** PPO with the adaptive conformal shield. Orange boxes are the
+conformal tubes around each vehicle's GRU forecast at 0.4 s, 1.2 s and 2.0 s. Blue dots are the
+ego's planned path. The banner shows when the shield overrides the policy.*
+
 ## Scenarios
 
 | Scenario | Env | Task | Actions |
@@ -61,6 +68,7 @@ python scripts/benchmark.py --scenario intersection --reuse --shifts nominal mil
 python scripts/train_predictor.py --scenario intersection          # trajectory dataset + GRU
 python scripts/calibrate.py --scenario intersection                # conformal calibration
 python scripts/benchmark.py --scenario merge --reuse --shifts nominal severe --shield
+python scripts/make_replay.py --scenario merge --shift severe --mode aci   # side-by-side GIF
 ```
 
 Models and metrics are written to `runs/<scenario>/`. The notebook
