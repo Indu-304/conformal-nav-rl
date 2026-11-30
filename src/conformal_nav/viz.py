@@ -92,10 +92,12 @@ class ShieldOverlay:
         surface = env.unwrapped.viewer.sim_surface
 
         if last:
-            n_h = len(last["half_widths"])
-            for centers, heading in zip(last["centers"], last["headings"]):
+            n_h = len(last["centers"][0]) if len(last["centers"]) else 0
+            per_vehicle = np.asarray(last["half_widths"]).ndim == 3  # normalized tubes
+            for i, (centers, heading) in enumerate(zip(last["centers"], last["headings"])):
+                widths = last["half_widths"][i] if per_vehicle else last["half_widths"]
                 c, s = np.cos(heading), np.sin(heading)
-                for k, (center, (hx, hy)) in enumerate(zip(centers, last["half_widths"])):
+                for k, (center, (hx, hy)) in enumerate(zip(centers, widths)):
                     if k % 2:  # every other horizon (0.4, 1.2, 2.0 s) keeps the view readable
                         continue
                     ax, ay = HALF_L + hx, HALF_W + hy

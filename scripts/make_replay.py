@@ -34,6 +34,7 @@ def parse_args():
     p.add_argument("--scenario", default="merge", choices=["intersection", "merge"])
     p.add_argument("--shift", default="severe")
     p.add_argument("--mode", default="aci", choices=list(LABELS))
+    p.add_argument("--normalized", action="store_true", help="Per-vehicle (normalized) conformal tubes")
     p.add_argument("--policy-seed", type=int, default=0)
     p.add_argument("--search-from", type=int, default=50_000)
     p.add_argument("--max-search", type=int, default=60)
@@ -56,8 +57,9 @@ def main():
         env = make_env(c, render_mode="rgb_array" if render else None, shift=args.shift)
         return TrajectoryRecorder(env, sample_every)
 
+    label = ("normalized " if args.normalized else "") + LABELS[args.mode]
     env = recorder_env(render=False)
-    shield = SafetyShield(ppo, env, scenario, args.mode)
+    shield = SafetyShield(ppo, env, scenario, args.mode, normalized=args.normalized)
     evaluate(shield, env, scenario, args.warmup, seed=args.search_from - 1000)
 
     chosen = None
@@ -71,20 +73,21 @@ def main():
             break
     if chosen is None:
         raise SystemExit("No contrasting seed found; try --max-search or another --shift.")
-    print(f"seed {chosen}: PPO crashes, PPO + {LABELS[args.mode]} completes")
+    print(f"seed {chosen}: PPO crashes, PPO + {label} completes")
 
     title = "PPO (no shield)"
     plain = record_episode(ppo, recorder_env(render=True), chosen,
                            overlay=lambda f, e: add_label(f, f"{title} | {outcome_label(e) or 'driving'}",
                                                           (230, 230, 230)))
     render_env = recorder_env(render=True)
-    replay_shield = SafetyShield(ppo, render_env, scenario, args.mode)
+    replay_shield = SafetyShield(ppo, render_env, scenario, args.mode, normalized=args.normalized)
     replay_shield.aci.alpha_t = shield.aci.alpha_t
     shielded = record_episode(replay_shield, render_env, chosen,
-                              overlay=ShieldOverlay(replay_shield, f"PPO + {LABELS[args.mode]}"))
+                              overlay=ShieldOverlay(replay_shield, f"PPO + {label}"))
 
     frames = stack_frames(plain, shielded)[::2]  # 15 Hz -> 7.5 Hz keeps the GIF small
-    path = save_gif(frames, Path(args.out) / f"{scenario}_{args.shift}_{args.mode}.gif", fps=10)
+    name = f"{scenario}_{args.shift}_{'n' if args.normalized else ''}{args.mode}.gif"
+    path = save_gif(frames, Path(args.out) / name, fps=10)
     print(f"Saved {path} ({path.stat().st_size / 1e6:.1f} MB, {len(frames)} frames)")
 
 

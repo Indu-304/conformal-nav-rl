@@ -6,3 +6,6 @@ fallback: [IDLE, SLOWER, BRAKE]  # tried in order when the policy's action is un
 # BRAKE is the shield's own emergency action (outside the policy's action set): it lowers the
 # ego's target speed by brake_delta per decision (~5 m/s^2 average deceleration).
 brake_delta: 6.0
+# Skip vehicles behind the ego in its own lane: braking can't avoid them, so they only block
+# the ego's braking options.
+ignore_followers: false

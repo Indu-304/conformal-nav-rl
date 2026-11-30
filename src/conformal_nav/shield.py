@@ -15,6 +15,16 @@ MODES = ("point", "split", "aci")
 HALF_L, HALF_W = Vehicle.LENGTH / 2, Vehicle.WIDTH / 2
 
 
+def _is_follower(ego, state, max_heading_diff: float = np.pi / 6) -> bool:
+    """Is this vehicle behind the ego, in its lane, driving the same way? The ego cannot avoid
+    such a vehicle by braking, so it should not block braking options."""
+    rel = state[:2] - ego.position
+    along = rel @ ego.direction
+    lateral = abs(ego.direction[0] * rel[1] - ego.direction[1] * rel[0])
+    same_way = np.cos(state[4] - ego.heading) > np.cos(max_heading_diff)
+    return along < -Vehicle.LENGTH and lateral < Vehicle.WIDTH and same_way
+
+
 def _install_brake_hook(ego):
     """Let the shield override the ego's discrete speed command with an emergency brake target."""
     discrete_act = ego.act
@@ -82,9 +92,11 @@ def boxes_overlap(ego_pos, ego_heading, centers, headings, half_widths) -> np.nd
     """Does the ego footprint overlap any other vehicle's inflated box, per horizon? -> (K,)
 
     ego_pos (K, 2), ego_heading (K,); centers (N, K, 2); headings (N,) tube axes;
-    half_widths (K, 2) tube inflation (along, cross). Footprints are combined conservatively
-    on the other vehicle's axes (Minkowski sum of oriented boxes).
+    half_widths (K, 2) shared or (N, K, 2) per vehicle, tube inflation (along, cross).
+    Footprints are combined conservatively on the other vehicle's axes (Minkowski sum of
+    oriented boxes).
     """
+    hw = np.broadcast_to(half_widths, centers.shape)
     c, s = np.cos(-headings)[:, None], np.sin(-headings)[:, None]
     d = ego_pos[None] - centers
     dx = np.abs(c * d[..., 0] - s * d[..., 1])
@@ -92,7 +104,7 @@ def boxes_overlap(ego_pos, ego_heading, centers, headings, half_widths) -> np.nd
     rel = ego_heading[None] - headings[:, None]
     ext_x = np.abs(np.cos(rel)) * HALF_L + np.abs(np.sin(rel)) * HALF_W
     ext_y = np.abs(np.sin(rel)) * HALF_L + np.abs(np.cos(rel)) * HALF_W
-    hit = (dx < HALF_L + ext_x + half_widths[None, :, 0]) & (dy < HALF_W + ext_y + half_widths[None, :, 1])
+    hit = (dx < HALF_L + ext_x + hw[..., 0]) & (dy < HALF_W + ext_y + hw[..., 1])
     return hit.any(axis=0)
 
 
@@ -104,15 +116,18 @@ class SafetyShield:
     mode="point": GRU forecast, no uncertainty margin.
     mode="split": tube sized by split conformal on nominal calibration data (fixed).
     mode="aci":   tube sized by Adaptive Conformal Inference, updated online as outcomes arrive.
+    normalized:   scale each vehicle's tube by its own predicted forecast error instead of one
+                  global size (normalized conformal prediction).
     """
 
     def __init__(self, policy, env: TrajectoryRecorder, scenario: str, mode: str, run_dir="runs",
-                 backup=None, trust_backup: bool = False):
+                 backup=None, trust_backup: bool = False, normalized: bool = False):
         """backup: optional fallback controller (Simplex). If trust_backup, its action is executed
         as soon as the policy's action is unsafe; otherwise it is tried first and also checked."""
         assert mode in MODES, mode
         self.policy, self.env, self.mode = policy, env, mode
         self.backup, self.trust_backup = backup, trust_backup
+        self.normalized = normalized
         pcfg, self.scfg = load_config("predictor"), load_config("shield")
         sim_hz = env.unwrapped.config["simulation_frequency"]
         self.future = pcfg["future"]
@@ -124,8 +139,13 @@ class SafetyShield:
         run_dir = Path(run_dir) / "predictor"
         self.predictor = load_predictor(run_dir / f"{scenario}_gru.pt")
         calib = np.load(run_dir / f"{scenario}_conformal.npz")
-        self.scale, self.q_split = calib["scale"], float(calib["q"])
-        self.aci = AdaptiveConformal(calib["calib_scores"], float(calib["alpha"]), self.scfg["aci_gamma"])
+        self.scale = calib["scale"]
+        suffix = "_norm" if normalized else ""
+        self.q_split = float(calib[f"q{suffix}"])
+        self.aci = AdaptiveConformal(calib[f"calib_scores{suffix}"], float(calib["alpha"]),
+                                     self.scfg["aci_gamma"])
+        self.error_model = load_predictor(run_dir / f"{scenario}_error_scale.pt") if normalized else None
+        self.ignore_followers = self.scfg.get("ignore_followers", False)
 
         actions = env.unwrapped.action_type.actions
         self.action_names = actions
@@ -156,8 +176,8 @@ class SafetyShield:
             self._score_pending()
 
         q = self.quantile()
-        centers, headings = self._forecast(q)
-        half_widths = q * self.scale[: self.n_check]
+        centers, headings, scales = self._forecast(q)
+        half_widths = q * scales[..., : self.n_check, :]
 
         proposed = self.policy(obs)
         ego = self.env.unwrapped.vehicle
@@ -193,10 +213,15 @@ class SafetyShield:
         return chosen
 
     def _forecast(self, q: float):
-        """GRU forecasts (world frame) for nearby vehicles; also queues them for ACI scoring."""
+        """GRU forecasts (world frame) for nearby vehicles; also queues them for ACI scoring.
+
+        Returns tube centers (N, K, 2), tube headings (N,), and error scales: (F, 2) shared, or
+        (N, F, 2) per vehicle when normalized.
+        """
         rec = self.env
         frame = rec.frame - 1
         ego_pos = rec.ego_track[frame]
+        ego = self.env.unwrapped.vehicle
         xs, origins, vehicles = [], [], []
         for v, samples in rec.tracks.items():
             if samples[-1][0] != frame:
@@ -206,31 +231,37 @@ class SafetyShield:
             origin = states[-1]
             if np.linalg.norm(origin[:2] - ego_pos) > self.max_distance:
                 continue
+            if self.ignore_followers and _is_follower(ego, origin):
+                continue
             xs.append(to_local(np.stack(states), origin))
             origins.append(origin)
             vehicles.append(v)
         if not xs:
-            return np.zeros((0, self.n_check, 2)), np.zeros(0)
+            return np.zeros((0, self.n_check, 2)), np.zeros(0), self.scale
 
-        preds = self.predictor.predict(np.stack(xs).astype(np.float32))
+        x = np.stack(xs).astype(np.float32)
+        preds = self.predictor.predict(x)
+        scales = self.error_model.predict(x) if self.normalized else self.scale
         if self.mode == "aci":
-            self._pending += [(v, frame, o, p, q) for v, o, p in zip(vehicles, origins, preds)]
+            per_vehicle = scales if self.normalized else [self.scale] * len(vehicles)
+            self._pending += [(v, frame, o, p, q, s)
+                              for v, o, p, s in zip(vehicles, origins, preds, per_vehicle)]
         centers = np.stack([to_world(p[: self.n_check], o) for p, o in zip(preds, origins)])
-        return centers, np.array([o[4] for o in origins])
+        return centers, np.array([o[4] for o in origins]), scales
 
     def _score_pending(self) -> None:
         """Score forecasts whose 2 s outcome is now observed, and update ACI."""
         latest = self.env.frame - 1
         still_pending = []
-        for v, frame, origin, pred, q in self._pending:
+        for v, frame, origin, pred, q, scale in self._pending:
             if frame + max(self.future) > latest:
-                still_pending.append((v, frame, origin, pred, q))
+                still_pending.append((v, frame, origin, pred, q, scale))
                 continue
             by_frame = dict(self.env.tracks.get(v, []))
             wanted = [frame + k for k in self.future]
             if not all(f in by_frame for f in wanted):
                 continue  # vehicle left before the outcome was observed
             actual = to_local(np.stack([by_frame[f] for f in wanted]), origin)[:, :2]
-            score = tube_scores(axis_errors(pred, actual)[None], self.scale)[0]
+            score = tube_scores(axis_errors(pred, actual)[None], scale)[0]
             self.aci.update(score <= q)
         self._pending = still_pending

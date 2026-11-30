@@ -5,6 +5,7 @@ import warnings
 
 import gymnasium as gym
 import highway_env  # noqa: F401  (registers intersection-v0, merge-v0, ...)
+import numpy as np
 from highway_env.vehicle.behavior import IDMVehicle
 
 from conformal_nav.shifts import TrafficShiftWrapper, load_shift
@@ -27,6 +28,26 @@ class _RestoreDriverDefaults(gym.Wrapper):
         return self.env.reset(**kwargs)
 
 
+class ProximityPenalty(gym.Wrapper):
+    """Reward shaping: penalize ending a step closer than `safe_distance` to any vehicle.
+
+    Gives PPO a dense danger signal instead of only the sparse collision penalty. Affects the
+    training reward only; evaluation metrics (collision/completion/timeout) are unchanged.
+    """
+
+    def __init__(self, env: gym.Env, weight: float, safe_distance: float):
+        super().__init__(env)
+        self.weight, self.safe_distance = weight, safe_distance
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        base = self.env.unwrapped
+        ego = base.vehicle
+        gaps = [np.linalg.norm(v.position - ego.position) for v in base.road.vehicles if v is not ego]
+        closeness = max(0.0, 1.0 - min(gaps, default=np.inf) / self.safe_distance)
+        return obs, reward - self.weight * closeness, terminated, truncated, info
+
+
 def make_env(cfg: dict, render_mode: str | None = None, shift: str = "nominal") -> gym.Env:
     """Build a configured highway-env environment, optionally with shifted surrounding traffic."""
     env_config = copy.deepcopy(cfg["env_config"])
@@ -36,6 +57,8 @@ def make_env(cfg: dict, render_mode: str | None = None, shift: str = "nominal") 
     if cfg.get("max_episode_steps"):
         kwargs["max_episode_steps"] = cfg["max_episode_steps"]
     env = _RestoreDriverDefaults(gym.make(cfg["env_id"], **kwargs))
+    if shaping := cfg.get("reward_shaping"):
+        env = ProximityPenalty(env, **shaping)
 
     traffic_shift = load_shift(shift)
     return env if traffic_shift.is_nominal() else TrafficShiftWrapper(env, traffic_shift)

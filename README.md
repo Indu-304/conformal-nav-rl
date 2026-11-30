@@ -10,20 +10,26 @@ The project studies how learned driving policies trade off safety and efficiency
 uncertainty-aware safety filtering based on conformal prediction can reduce collisions without
 making the agent freeze.
 
-**Key results** (3 seeds × 100 episodes per setting):
+## Key results
+
+Mean ± 95% confidence interval over 5 training seeds × 100 evaluation episodes:
 
 - **Shifted traffic breaks learned and hand-written policies.** When surrounding drivers become
-  aggressive, PPO's merge collision rate rises from 6% to 42%, and the rule-based intersection
-  policy's from 6% to 43%.
+  aggressive, PPO's merge collision rate rises from 6% to 41%, and the rule-based intersection
+  policy's from 6% to 41%.
 - **Adaptive conformal prediction keeps its guarantee under shift.** A fixed split-conformal
   margin drops to 84% coverage on severe traffic. Adaptive Conformal Inference (ACI) holds the
   90% target by widening the margin online.
-- **A conformal safety shield fixes the merge.** Under severe shift, collisions fall from 42%
-  (PPO) to 30% (point forecasts), 20% (split conformal) and **13% (ACI)**, while completed
-  merges *rise* from 58% to 83%.
-- **A one-step shield is not enough at intersections.** Conformal margins cut collisions but
-  freeze the car in dense crossing traffic. A forecast-only shield is the best trade-off there,
-  and multi-step planning is the open problem.
+- **Per-vehicle (normalized) conformal margins make the shield both safer and less
+  conservative.** On the merge under severe shift, collisions fall from **41% ± 3%** (PPO) to
+  28% (point forecasts), 20% (split conformal), 15% (ACI) and **5% ± 3% (normalized ACI)**.
+  Completed merges *rise* from 59% to **91% ± 2%**.
+- **At the intersection, one-step shielding has limits.** On nominal traffic, normalized ACI
+  gives the lowest collision rate of any shield (15% ± 3%, vs 49% for PPO) at 45% completion.
+  Under severe shift no shield helps: dense, non-yielding crossing traffic needs multi-step
+  planning, which is the open problem.
+
+![Collision vs completion for every setup](docs/assets/summary.png)
 
 ![PPO vs PPO + ACI shield on the merge under severe traffic shift](docs/assets/merge_severe_aci.gif)
 
@@ -31,6 +37,23 @@ making the agent freeze.
 braking leader. **Bottom:** PPO with the adaptive conformal shield. Orange boxes are the
 conformal tubes around each vehicle's GRU forecast at 0.4 s, 1.2 s and 2.0 s. Blue dots are the
 ego's planned path. The banner shows when the shield overrides the policy.*
+
+## How it works
+
+1. **Policies.** PPO (Stable-Baselines3) and a hand-written rule-based policy drive in
+   `highway-env`. Both are trained or tuned on nominal traffic.
+2. **Stress tests.** A wrapper makes surrounding drivers more aggressive: shorter headways,
+   harder acceleration and cut-ins, sudden braking.
+3. **Trajectory prediction.** A GRU forecasts every nearby vehicle 0.4–2.0 s ahead. A second
+   GRU predicts how wrong each forecast is likely to be.
+4. **Conformal calibration.** Held-out forecast errors set a box-shaped tube around each
+   forecast that contains the true trajectory 90% of the time. ACI widens or tightens it online
+   as outcomes arrive.
+5. **Safety shield.** Every second, the ego's path under the policy's action is checked against
+   all tubes. If it overlaps one, the shield falls back to `IDLE`, `SLOWER` or an emergency
+   `BRAKE`.
+
+The notebooks in [`notebooks/`](notebooks/) walk through each step with plots.
 
 ## Scenarios
 
@@ -77,45 +100,44 @@ pytest -q
 ## Usage
 
 ```bash
-python scripts/run_baseline.py                        # train + evaluate PPO on the intersection
-python scripts/run_baseline.py --scenario merge
-python scripts/run_baseline.py --watch-every 1000     # live demo window during training
-python scripts/benchmark.py --scenario intersection --seeds 0 1 2   # multi-seed comparison
-python scripts/benchmark.py --scenario intersection --reuse --shifts nominal mild severe
-python scripts/train_predictor.py --scenario intersection          # trajectory dataset + GRU
-python scripts/calibrate.py --scenario intersection                # conformal calibration
-python scripts/conformal_analysis.py --scenario intersection       # gamma sweep + coverage plot
-python scripts/benchmark.py --scenario merge --reuse --shifts nominal severe --shield
+python scripts/run_baseline.py                        # train + evaluate one PPO model
+python scripts/run_baseline.py --scenario merge --watch-every 5000   # with live demo windows
+python scripts/train_predictor.py --scenario merge    # trajectory dataset + GRU
+python scripts/calibrate.py --scenario merge          # conformal + normalized conformal calibration
+python scripts/conformal_analysis.py --scenario merge # gamma sweep + coverage plot
+python scripts/benchmark.py --scenario merge --seeds 0 1 2 3 4 --shifts nominal mild severe --shield
+python scripts/summary_figure.py                      # docs/assets/summary.png
 python scripts/make_replay.py --scenario merge --shift severe --mode aci   # side-by-side GIF
 ```
 
-Models and metrics are written to `runs/<scenario>/`. The notebook
-[`notebooks/01_baseline.ipynb`](notebooks/01_baseline.ipynb) walks through environment inspection,
-baselines, training, evaluation and GIF replays.
+`benchmark.py` caches each seed's results in `runs/<scenario>/seeds/`. With `--resume`, seeds
+can run as parallel processes (`--seeds 3`) and a final call with all seeds combines them.
+Models, datasets and metrics are written to `runs/`.
 
 All runs are seeded. Evaluation seeds are disjoint from training seeds, every policy is evaluated
 on the same set of traffic scenarios, and the rule-based policy was tuned on a separate set of seeds.
 
 ## Results
 
-Mean ± std over 3 seeds, 100 evaluation episodes per seed, PPO trained for 30k steps.
-Reproduce with `python scripts/benchmark.py --scenario <intersection|merge>`.
+Mean ± 95% confidence interval over 5 training seeds (t-distribution), 100 evaluation episodes
+per seed, PPO trained for 30k steps. Reproduce with
+`python scripts/benchmark.py --scenario <intersection|merge> --seeds 0 1 2 3 4`.
 
 **Intersection** (`intersection-v0`, 20 s episodes)
 
 | Policy | Collision | Completion | Timeout | Avg speed (m/s) |
 |---|---|---|---|---|
-| Always `FASTER` | 49% ± 7% | 51% ± 7% | 0% | 8.61 ± 0.05 |
-| Rule-based | 6% ± 1% | 39% ± 2% | 54% ± 2% | 3.14 ± 0.08 |
-| PPO | 49% ± 6% | 51% ± 6% | 0% | 8.60 ± 0.05 |
+| Always `FASTER` | 49% ± 10% | 51% ± 10% | 0% | 8.62 |
+| Rule-based | 6% ± 1% | 40% ± 6% | 54% ± 5% | 3.16 |
+| PPO | 49% ± 10% | 51% ± 10% | 0% | 8.56 |
 
 **Merge** (`merge-v0`)
 
 | Policy | Collision | Completion | Timeout | Avg speed (m/s) |
 |---|---|---|---|---|
-| Always `IDLE` | 100% | 0% | 0% | 28.29 ± 0.06 |
-| Rule-based | 21% ± 5% | 79% ± 5% | 0% | 21.66 ± 0.16 |
-| PPO | 6% ± 3% | 94% ± 3% | 0% | 20.40 ± 0.01 |
+| Always `IDLE` | 100% | 0% | 0% | 28.29 |
+| Rule-based | 22% ± 7% | 78% ± 7% | 0% | 21.62 |
+| PPO | 6% ± 4% | 94% ± 4% | 0% | 20.40 |
 
 **Findings**
 
@@ -128,6 +150,12 @@ Reproduce with `python scripts/benchmark.py --scenario <intersection|merge>`.
   30k steps) lowers collisions to 23%, but timeouts rise to 49% and completion falls to 28%. That
   is worse than the rule-based policy on both counts. A bigger penalty trades crashes for freezing
   instead of teaching the agent when it is safe to go, which motivates a separate safety layer.
+- Reward shaping and better observations did not change this either (single seed, 30k steps,
+  evaluated on separate tuning seeds). Relative observations, a dense proximity penalty, and a
+  proximity penalty plus a −10 collision penalty all converged to the same always-accelerate
+  policy (61% collisions). Rushing ends episodes quickly, so per-step penalties accumulate over
+  only a few steps. In this dense, non-yielding intersection, always accelerating is a robust
+  attractor for PPO.
 
 ### Under traffic shift
 
@@ -135,16 +163,16 @@ Same models and seeds, evaluated on more aggressive traffic (collision / complet
 
 | Scenario | Policy | Nominal | Mild | Severe |
 |---|---|---|---|---|
-| Intersection | Rule-based | 6% / 39% / 54% | 20% / 39% / 41% | **43%** / 36% / 21% |
-| Intersection | PPO | 49% / 51% / 0% | 51% / 49% / 0% | 53% / 47% / 0% |
-| Merge | Rule-based | 21% / 79% / 0% | 15% / 85% / 0% | **47%** / 53% / 0% |
-| Merge | PPO | 6% / 94% / 0% | 17% / 83% / 0% | **42%** / 58% / 0% |
+| Intersection | Rule-based | 6% / 40% / 54% | 20% / 40% / 40% | **41%** / 36% / 23% |
+| Intersection | PPO | 49% / 51% / 0% | 50% / 50% / 0% | 54% / 46% / 0% |
+| Merge | Rule-based | 22% / 78% / 0% | 15% / 85% / 0% | **47%** / 53% / 0% |
+| Merge | PPO | 6% / 94% / 0% | 16% / 84% / 0% | **41%** / 59% / 0% |
 
-- **Intersection:** the rule-based policy's collision rate rises sevenfold, from 6% to 43%. Its
+- **Intersection:** the rule-based policy's collision rate rises sevenfold, from 6% to 41%. Its
   gap acceptance assumes that other drivers keep a constant speed, and aggressive acceleration
   and sudden speed changes break that assumption. PPO barely changes, because it was already
   ignoring gaps.
-- **Merge:** PPO's collision rate rises sevenfold, from 6% to 42%. Almost all merge crashes are
+- **Merge:** PPO's collision rate rises sevenfold, from 6% to 41%. Almost all merge crashes are
   rear-end collisions with the vehicle directly ahead, often the ramp vehicle right after it
   cuts in, so sudden braking by that leader is the decisive stress. Driver aggressiveness on its
   own makes the merge *easier*, because faster-accelerating leaders open larger gaps. That is why
@@ -235,6 +263,27 @@ largest calibration score until hits bring it back.
 Smaller γ adapts too slowly, so its worst windows are lower. Larger γ barely improves the
 worst window but inflates the tube by up to 75%. γ = 0.005 is the knee of that trade-off.
 
+### Normalized conformal: one tube size per vehicle
+
+A single tube size for every vehicle is wasteful. Turning and lane-changing vehicles cause most
+large errors, so straight-driving vehicles get tubes far wider than they need. A second GRU
+predicts each forecast's expected absolute error σ̂ per horizon and axis. It is trained on the
+mean model's training errors with a Laplace likelihood, whose optimum is b = E|e|. The score
+becomes max |e| / σ̂ and the tube becomes q × σ̂. The coverage guarantee is unchanged, because
+conformal prediction holds for any score function.
+
+| Scenario | Traffic | Global split CP coverage / tube | Normalized split CP coverage / median tube | Normalized ACI coverage |
+|---|---|---|---|---|
+| Intersection | nominal | 90.7% / 5.9 × 4.6 m | 90.3% / ~4.0 × 3.2 m (mean) | 90.0% |
+| Intersection | severe | 83.9% / 5.9 × 4.6 m | 84.8% | 90.0% |
+| Merge | nominal | 89.8% / 6.8 × 5.0 m | 89.7% / ~4.2 × 2.8 m (mean) | 90.0% |
+| Merge | severe | 86.3% / 6.8 × 5.0 m | **80.4%** | 89.9% |
+
+On nominal traffic, normalized tubes are 30–40% smaller at the same coverage. Under shift, the
+error model (trained on nominal traffic) underestimates errors, so the fixed normalized tube
+under-covers the most (80.4% on the severe merge). Pairing it with ACI restores 90%, and that
+combination is the best shield below.
+
 ## Safety shield
 
 The shield wraps the PPO policy. At every decision (1 Hz) it does the following:
@@ -252,71 +301,77 @@ The shield wraps the PPO policy. At every decision (1 Hz) it does the following:
    policy's slowest discrete speed is still 20 m/s. If no candidate is fully safe, the shield
    takes the one that stays clear longest.
 
-Three shield variants differ only in the tube size:
+The shield variants differ only in the tube size:
 
 | Variant | Tube |
 |---|---|
 | Point shield | none: the GRU forecast plus the vehicle footprint |
-| Split-CP shield | fixed split-conformal tube from nominal calibration |
+| Split-CP shield | fixed split-conformal tube from nominal calibration, same for every vehicle |
 | ACI shield | adaptive tube, updated online as each forecast's 2 s outcome is observed |
+| Normalized ACI shield | adaptive tube scaled per vehicle by its predicted forecast error |
 
-Results: mean ± std over 3 seeds × 100 episodes, same PPO models as above. Override is the
+Results: mean ± 95% CI over 5 seeds × 100 episodes, same PPO models as above. Override is the
 fraction of decisions where the shield replaced the policy's action.
 
 **Merge**
 
 | Traffic | Policy | Collision | Completion | Timeout | Avg speed (m/s) | Override |
 |---|---|---|---|---|---|---|
-| nominal | Rule-based | 21% ± 5% | 79% ± 5% | 0% | 21.66 | – |
-| nominal | PPO | 6% ± 3% | 94% ± 3% | 0% | 20.40 | – |
-| nominal | PPO + point shield | 1% ± 0% | 99% ± 0% | 0% | 20.18 | 2% |
-| nominal | PPO + split-CP shield | **0%** | **100%** | 0% | 19.41 | 13% |
-| nominal | PPO + ACI shield | **0%** | **100%** | 0% | 19.34 | 19% |
-| mild | Rule-based | 15% ± 3% | 85% ± 3% | 0% | 21.56 | – |
-| mild | PPO | 17% ± 1% | 83% ± 1% | 0% | 20.34 | – |
-| mild | PPO + point shield | 6% ± 1% | 94% ± 1% | 0% | 20.22 | 2% |
-| mild | PPO + split-CP shield | **2% ± 2%** | 97% ± 2% | 0% | 19.64 | 8% |
-| mild | PPO + ACI shield | **2% ± 2%** | **98% ± 1%** | 1% | 19.42 | 19% |
-| severe | Rule-based | 47% ± 1% | 53% ± 1% | 0% | 21.48 | – |
-| severe | PPO | 42% ± 2% | 58% ± 2% | 0% | 20.27 | – |
-| severe | PPO + point shield | 30% ± 1% | 70% ± 1% | 0% | 19.77 | 7% |
-| severe | PPO + split-CP shield | 20% ± 2% | 78% ± 1% | 2% | 19.10 | 13% |
-| severe | PPO + ACI shield | **13% ± 1%** | **83% ± 3%** | 3% | 18.70 | 32% |
+| nominal | Rule-based | 22% ± 7% | 78% ± 7% | 0% | 21.62 | – |
+| nominal | PPO | 6% ± 4% | 94% ± 4% | 0% | 20.40 | – |
+| nominal | PPO + point shield | 1% ± 1% | 99% ± 1% | 0% | 20.21 | 2% |
+| nominal | PPO + split-CP shield | **0%** | **100%** | 0% | 19.33 | 14% |
+| nominal | PPO + ACI shield | **0%** | 99% ± 2% | 1% | 19.18 | 20% |
+| nominal | PPO + normalized ACI shield | **0%** | 99% ± 2% | 1% | 18.41 | 18% |
+| mild | Rule-based | 15% ± 4% | 85% ± 4% | 0% | 21.52 | – |
+| mild | PPO | 16% ± 2% | 84% ± 2% | 0% | 20.34 | – |
+| mild | PPO + point shield | 5% ± 1% | 95% ± 1% | 0% | 20.19 | 2% |
+| mild | PPO + split-CP shield | 2% ± 2% | 98% ± 2% | 0% | 19.64 | 8% |
+| mild | PPO + ACI shield | 2% ± 2% | 98% ± 1% | 1% | 19.33 | 19% |
+| mild | PPO + normalized ACI shield | **0% ± 1%** | **99% ± 1%** | 1% | 18.41 | 19% |
+| severe | Rule-based | 47% ± 1% | 53% ± 1% | 0% | 21.45 | – |
+| severe | PPO | 41% ± 3% | 59% ± 3% | 0% | 20.28 | – |
+| severe | PPO + point shield | 28% ± 3% | 72% ± 3% | 0% | 19.72 | 6% |
+| severe | PPO + split-CP shield | 20% ± 2% | 79% ± 2% | 1% | 19.11 | 12% |
+| severe | PPO + ACI shield | 15% ± 3% | 83% ± 3% | 2% | 18.75 | 31% |
+| severe | PPO + normalized ACI shield | **5% ± 3%** | **91% ± 2%** | 4% | 16.97 | 31% |
 
 **Intersection**
 
 | Traffic | Policy | Collision | Completion | Timeout | Avg speed (m/s) | Override |
 |---|---|---|---|---|---|---|
-| nominal | Rule-based | 6% ± 1% | 39% ± 2% | 54% ± 2% | 3.14 | – |
-| nominal | PPO | 49% ± 6% | 51% ± 6% | 0% | 8.60 | – |
-| nominal | PPO + point shield | 25% ± 1% | **61% ± 2%** | 14% | 6.49 | 23% |
-| nominal | PPO + split-CP shield | 18% ± 3% | 28% ± 1% | 54% | 3.46 | 59% |
-| nominal | PPO + ACI shield | 20% ± 4% | 29% ± 3% | 51% | 3.59 | 59% |
-| mild | Rule-based | 20% ± 3% | 39% ± 1% | 41% | 3.13 | – |
-| mild | PPO | 51% ± 5% | 49% ± 5% | 0% | 8.58 | – |
-| mild | PPO + point shield | 37% ± 2% | **58% ± 3%** | 6% | 6.56 | 24% |
-| mild | PPO + split-CP shield | 33% ± 4% | 28% ± 1% | 40% | 3.54 | 59% |
-| mild | PPO + ACI shield | 34% ± 1% | 22% ± 4% | 44% | 3.36 | 62% |
-| severe | Rule-based | 43% ± 1% | 36% ± 0% | 21% | 3.21 | – |
-| severe | PPO | 53% ± 4% | 47% ± 4% | 0% | 8.59 | – |
-| severe | PPO + point shield | 46% ± 4% | 49% ± 1% | 5% | 6.40 | 27% |
-| severe | PPO + split-CP shield | 52% ± 3% | 25% ± 5% | 22% | 3.75 | 53% |
-| severe | PPO + ACI shield | 55% ± 2% | 18% ± 2% | 27% | 3.13 | 63% |
+| nominal | Rule-based | 6% ± 1% | 40% ± 6% | 54% ± 5% | 3.16 | – |
+| nominal | PPO | 49% ± 10% | 51% ± 10% | 0% | 8.56 | – |
+| nominal | PPO + point shield | 25% ± 3% | **60% ± 4%** | 15% | 6.48 | 23% |
+| nominal | PPO + split-CP shield | 16% ± 5% | 29% ± 7% | 55% | 3.46 | 58% |
+| nominal | PPO + ACI shield | 19% ± 5% | 30% ± 7% | 51% | 3.55 | 58% |
+| nominal | PPO + normalized ACI shield | **15% ± 3%** | 45% ± 7% | 40% | 4.28 | 49% |
+| mild | Rule-based | 20% ± 5% | 40% ± 4% | 40% | 3.16 | – |
+| mild | PPO | 50% ± 6% | 50% ± 6% | 0% | 8.55 | – |
+| mild | PPO + point shield | 35% ± 6% | **57% ± 4%** | 8% | 6.49 | 25% |
+| mild | PPO + split-CP shield | 31% ± 6% | 30% ± 6% | 40% | 3.58 | 57% |
+| mild | PPO + ACI shield | 32% ± 3% | 24% ± 6% | 44% | 3.40 | 60% |
+| mild | PPO + normalized ACI shield | 32% ± 4% | 35% ± 5% | 33% | 3.85 | 56% |
+| severe | Rule-based | 41% ± 3% | 36% ± 5% | 23% | 3.21 | – |
+| severe | PPO | 54% ± 5% | 46% ± 5% | 0% | 8.55 | – |
+| severe | PPO + point shield | 44% ± 5% | **50% ± 4%** | 6% | 6.37 | 26% |
+| severe | PPO + split-CP shield | 51% ± 5% | 27% ± 6% | 23% | 3.70 | 53% |
+| severe | PPO + ACI shield | 54% ± 4% | 17% ± 2% | 29% | 3.11 | 62% |
+| severe | PPO + normalized ACI shield | 53% ± 4% | 23% ± 5% | 24% | 3.39 | 60% |
 
 **Findings**
 
-- **Merge: uncertainty-aware margins pay off, and adaptive ones most of all.** Under severe
-  traffic, collisions fall monotonically from 42% (PPO) to 30% (point), 20% (split) and 13% (ACI),
-  while completion *rises* from 58% to 83% at a cost of about 1.5 m/s average speed. On nominal
-  traffic, both conformal shields eliminate collisions entirely. ACI earns its advantage under
-  shift by overriding more often (32% vs 13%) as its tube widens.
-- **Intersection: a point-forecast shield is the best trade-off; conformal tubes freeze.** The
-  point shield halves nominal collisions (49% → 25%) and raises completion to 61%, beating both
-  PPO and the rule-based policy on completion. Conformal tubes cut collisions a little further
-  (18–20%) but override 59% of decisions and time out in over half of the episodes. Dense,
-  crossing, non-yielding traffic leaves almost no gap that clears a 2 s tube with metres of
-  margin. Under severe shift, no shield helps: wider tubes make the ego hesitate at the entry
-  and get caught in the junction.
+- **Merge: the more uncertainty-aware the margin, the better on both axes.** Under severe
+  traffic, collisions fall from 41% (PPO) to 28% (point), 20% (split), 15% (ACI) and **5%
+  (normalized ACI)**. The 95% confidence intervals don't overlap. Completion *rises* from 59% to
+  91%. The cost is about 3.3 m/s of average speed. Per-vehicle tubes help because they are tight
+  around predictable vehicles (fewer false alarms) and wide around unpredictable ones (earlier
+  real alarms).
+- **Intersection: per-vehicle tubes reduce freezing, but a one-step shield stays limited.** On
+  nominal traffic, normalized ACI has the lowest collision rate of any shield (15% vs 49% for PPO)
+  and lifts completion from about 30% (global conformal tubes) to 45%. The point shield still has
+  the highest completion (60%) at 25% collisions. Under severe shift no shield helps: the ego
+  hesitates at the entry and gets caught in the junction.
 - **Limitation.** The shield checks one 2 s step ahead with a fixed fallback order. It cannot
   plan multi-step maneuvers such as committing to clear the junction. At intersections, a
   conformal margin needs a planner that reasons about gaps over time, not just a per-step action
@@ -330,8 +385,8 @@ fraction of decisions where the shield replaced the policy's action.
   traffic. The option is available as `SafetyShield(..., backup=..., trust_backup=...)` and
   shown in notebook 05.
 
-**Robustness: 2\u00d7 longer PPO training.** The full shield benchmark was repeated with PPO trained
-for 60k steps instead of 30k (3 seeds \u00d7 100 episodes, `--model-tag _60k`). Collision /
+**Robustness: 2× longer PPO training.** The full shield benchmark was repeated with PPO trained
+for 60k steps instead of 30k (3 seeds × 100 episodes, `--model-tag _60k`). Collision /
 completion:
 
 | Scenario, traffic | PPO | + point | + split-CP | + ACI |
@@ -345,17 +400,28 @@ Every conclusion holds. On the merge, the ordering point > split > ACI is unchan
 intersection, PPO still converges to always accelerating, which confirms that its reckless
 policy comes from the reward and not from undertraining.
 
+**Other shield options tried** (`configs/shield.yaml`, merge severe, ACI shield):
+
+- *Ignore followers* (`ignore_followers`): skipping vehicles behind the ego in its own lane
+  gave mixed results (collisions 13% → 17% in one run), because rear vehicles matter during
+  lane changes. It is off by default.
+- *Harder emergency brake* (`brake_delta` 10 instead of 6 m/s per decision): collisions fall to
+  about 2%, but timeouts rise. The default stays at 6.
+- *Caveat:* after a burst of misses, the ACI level can saturate (α<sub>t</sub> ≤ 0). The tube
+  then jumps to the largest calibration score, which for normalized scores can be very wide
+  around individual vehicles until hits bring it back.
+
 ## Project structure
 
 ```
 configs/            scenario, environment and PPO hyperparameters (YAML)
 src/conformal_nav/
-  conformal.py      split conformal and Adaptive Conformal Inference
-  envs.py           environment factory and per-scenario success checks
+  conformal.py      split conformal, normalized scores and Adaptive Conformal Inference
+  envs.py           environment factory, reward shaping and per-scenario success checks
   evaluation.py     policy-agnostic evaluation loop and metrics
   policies.py       rule-based baselines
-  predictor.py      GRU trajectory predictor and constant-velocity baseline
-  shield.py         prediction-based safety shield (point / split conformal / ACI margins)
+  predictor.py      GRU trajectory predictor, per-vehicle error-scale GRU, constant-velocity baseline
+  shield.py         prediction-based safety shield (point / split / ACI / normalized ACI margins)
   shifts.py         traffic distribution shift wrapper
   training.py       PPO training with optional live demo callback
   trajectories.py   sub-step trajectory recording and prediction samples
