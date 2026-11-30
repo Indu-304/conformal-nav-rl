@@ -58,6 +58,8 @@ python scripts/run_baseline.py --scenario merge
 python scripts/run_baseline.py --watch-every 1000     # live demo window during training
 python scripts/benchmark.py --scenario intersection --seeds 0 1 2   # multi-seed comparison
 python scripts/benchmark.py --scenario intersection --reuse --shifts nominal mild severe
+python scripts/train_predictor.py --scenario intersection          # trajectory dataset + GRU
+python scripts/calibrate.py --scenario intersection                # conformal calibration
 ```
 
 Models and metrics are written to `runs/<scenario>/`. The notebook
@@ -124,16 +126,77 @@ Same models and seeds, evaluated on more aggressive traffic (collision / complet
   from the behavior it implicitly assumes. A safety layer needs margins that grow when
   predictions start to fail.
 
+## Trajectory prediction
+
+A small GRU forecasts each nearby vehicle's position 0.4–2.0 s ahead from its last 0.8 s of
+motion. Trajectories are sampled at 5 Hz inside the 15 Hz physics loop. Each sample is
+expressed in the vehicle's own frame (origin at the vehicle, heading along +x), so one model
+covers every approach direction. The predictor is trained on nominal traffic only. Data comes
+from rule-based rollouts with 20% random ego actions, restricted to vehicles within 60 m of the
+ego.
+
+Displacement error in metres on held-out episodes. ADE is the average over all horizons; FDE is
+the error at 2.0 s.
+
+| Scenario | Traffic | Constant velocity FDE | GRU ADE | GRU FDE | GRU FDE 90th pct |
+|---|---|---|---|---|---|
+| Intersection | nominal | 1.68 | 0.61 | 1.29 | 3.67 |
+| Intersection | mild | 1.79 | 0.68 | 1.41 | 4.27 |
+| Intersection | severe | 2.12 | 0.82 | 1.69 | 5.31 |
+| Merge | nominal | 1.88 | 0.82 | 1.58 | 5.30 |
+| Merge | mild | 1.90 | 0.85 | 1.64 | 5.07 |
+| Merge | severe | 2.21 | 0.99 | 1.93 | 5.44 |
+
+The GRU beats constant-velocity extrapolation everywhere. At the intersection it cuts the
+90th-percentile error from 6.04 m to 3.67 m, because it learns that vehicles slow down and turn
+through the junction. Under shifted traffic, errors grow: the intersection's 90th-percentile
+error rises by 45%. A safety margin calibrated on nominal traffic will therefore be too small
+exactly when traffic becomes aggressive.
+
+## Conformal calibration
+
+Each forecast is wrapped in a tube whose radius grows with the horizon. The tube's radius at
+horizon *k* is *q* times the typical GRU error at *k*, measured on training data. A prediction
+counts as covered only if the vehicle's entire 2 s future stays inside the tube.
+
+- **Split conformal.** *q* is the finite-sample (1 − α) quantile of tube scores on a held-out
+  nominal calibration set. If test data looks like calibration data (exchangeability), coverage
+  is at least 1 − α, whatever the quality of the predictor.
+- **Adaptive Conformal Inference** ([Gibbs & Candès, 2021](https://arxiv.org/abs/2106.00170)).
+  Exchangeability breaks under traffic shift. ACI adjusts its working level online: after each
+  outcome, $\alpha_{t+1} = \alpha_t + \gamma(\alpha - \text{miss}_t)$, so misses widen the tube and
+  hits slowly tighten it. Outcomes are only revealed 2 s after the prediction, as they would be
+  online.
+
+Coverage of the true 2 s trajectory, with α = 0.1 (target 90%) and γ = 0.005:
+
+| Scenario | Traffic | Split conformal coverage | Split radius at 2 s | ACI coverage | ACI mean radius at 2 s |
+|---|---|---|---|---|---|
+| Intersection | nominal | 90.6% | 5.40 m | 90.0% | 5.60 m |
+| Intersection | mild | 87.8% | 5.40 m | 90.0% | 6.78 m |
+| Intersection | severe | **83.5%** | 5.40 m | **90.0%** | 7.89 m |
+| Merge | nominal | 89.8% | 6.21 m | 90.0% | 6.40 m |
+| Merge | mild | 89.5% | 6.21 m | 90.0% | 6.48 m |
+| Merge | severe | **87.0%** | 6.21 m | **90.0%** | 7.19 m |
+
+Split conformal is well calibrated on nominal traffic but under-covers once drivers become
+aggressive. At the severe intersection, misses rise from 10% to 16.5%. ACI keeps coverage at
+90% under every shift by widening the tube, by 46% at the severe intersection. That widened
+tube is the safety margin the shield will use.
+
 ## Project structure
 
 ```
 configs/            scenario, environment and PPO hyperparameters (YAML)
 src/conformal_nav/
+  conformal.py      split conformal and Adaptive Conformal Inference
   envs.py           environment factory and per-scenario success checks
   evaluation.py     policy-agnostic evaluation loop and metrics
   policies.py       rule-based baselines
+  predictor.py      GRU trajectory predictor and constant-velocity baseline
   shifts.py         traffic distribution shift wrapper
   training.py       PPO training with optional live demo callback
+  trajectories.py   sub-step trajectory recording and prediction samples
   viz.py            episode recording to GIF
 scripts/            command-line entry points
 notebooks/          interactive walkthroughs

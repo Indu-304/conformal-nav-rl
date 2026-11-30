@@ -1,0 +1,24 @@
+# Trajectory dataset + predictor settings (shared by both scenarios).
+sample_every: 3              # sim ticks per sample: 15 Hz / 3 = 5 Hz (0.2 s)
+history: 5                   # past samples fed to the model, incl. the current one (0.8 s)
+future: [2, 4, 6, 8, 10]     # predicted offsets in samples: 0.4, 0.8, 1.2, 1.6, 2.0 s
+max_distance: 60.0           # only vehicles within this range of the ego are relevant for safety
+explore_prob: 0.2            # random ego actions during collection, for more diverse interactions
+
+# Disjoint episode seeds per split; test splits are also collected under shifted traffic.
+episodes: {train: 200, calib: 100, test: 100}
+seed_base: {train: 100000, calib: 200000, test: 300000}
+
+model:
+  hidden: 64
+
+train:
+  epochs: 15
+  batch_size: 512
+  lr: 1.0e-3
+  val_fraction: 0.1
+  seed: 0
+
+conformal:
+  alpha: 0.1                 # target miscoverage: true future inside the tube 90% of the time
+  gamma: 0.005               # ACI step size per scored sample (larger = adapts faster, noisier)
