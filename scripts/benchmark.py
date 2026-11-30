@@ -39,6 +39,7 @@ def parse_args():
     p.add_argument("--reuse", action="store_true", help="Load saved PPO models when available")
     p.add_argument("--shifts", nargs="+", default=["nominal"], help="Levels from configs/shifts.yaml")
     p.add_argument("--shield", action="store_true", help="Also evaluate PPO with safety shields")
+    p.add_argument("--model-tag", default="", help="Suffix for model files, e.g. _60k")
     p.add_argument("--out", default="runs")
     return p.parse_args()
 
@@ -80,7 +81,7 @@ def main():
     per_seed: dict[tuple[str, str], list[dict]] = {}
 
     for seed in args.seeds:
-        model = get_model(cfg, seed, timesteps, out_dir / f"ppo_seed{seed}", args.reuse)
+        model = get_model(cfg, seed, timesteps, out_dir / f"ppo_seed{seed}{args.model_tag}", args.reuse)
         # Non-overlapping episode blocks per seed, so the std reflects different traffic.
         eval_seed = cfg["eval"]["seed_offset"] + seed * n_eval
         for shift, env in envs.items():
@@ -110,7 +111,7 @@ def main():
     print(f"\n{cfg['env_id']} | {len(args.seeds)} seeds x {n_eval} episodes | {trained}\n")
     print(format_table(summary))
 
-    suffix = ("" if args.shifts == ["nominal"] else "_shifts") + ("_shield" if args.shield else "")
+    suffix = "_" + "-".join(args.shifts) + ("_shield" if args.shield else "") + args.model_tag
     with open(out_dir / f"benchmark{suffix}.json", "w") as f:
         json.dump({"seeds": args.seeds, "timesteps": timesteps, "eval_episodes": n_eval,
                    "summary": {f"{s}/{n}": v for (s, n), v in summary.items()},

@@ -21,6 +21,17 @@ def test_intersection_action_space():
     assert env.action_space.n == 3  # SLOWER, IDLE, FASTER
 
 
+def test_scenarios_do_not_leak_driver_params():
+    from highway_env.vehicle.behavior import IDMVehicle
+
+    merge = make_env(load_config("merge"))
+    merge.reset(seed=0)
+    default_gap = IDMVehicle.DISTANCE_WANTED
+    make_env(load_config("intersection")).reset(seed=0)  # mutates IDMVehicle class attributes
+    merge.reset(seed=0)
+    assert IDMVehicle.DISTANCE_WANTED == default_gap
+
+
 @pytest.mark.parametrize("scenario", ["intersection", "merge"])
 def test_evaluate_outcomes_are_consistent(scenario):
     cfg = load_config(scenario)

@@ -1,5 +1,7 @@
 # conformal-nav-rl
 
+[![tests](https://github.com/Indu-304/conformal-nav-rl/actions/workflows/tests.yml/badge.svg)](https://github.com/Indu-304/conformal-nav-rl/actions/workflows/tests.yml)
+
 Safe reinforcement learning for autonomous driving at unsignalized intersections and highway merges,
 built on [`highway-env`](https://github.com/Farama-Foundation/HighwayEnv) and
 [Stable-Baselines3](https://github.com/DLR-RM/stable-baselines3).
@@ -7,6 +9,21 @@ built on [`highway-env`](https://github.com/Farama-Foundation/HighwayEnv) and
 The project studies how learned driving policies trade off safety and efficiency, and how
 uncertainty-aware safety filtering based on conformal prediction can reduce collisions without
 making the agent freeze.
+
+**Key results** (3 seeds × 100 episodes per setting):
+
+- **Shifted traffic breaks learned and hand-written policies.** When surrounding drivers become
+  aggressive, PPO's merge collision rate rises from 6% to 42%, and the rule-based intersection
+  policy's from 6% to 43%.
+- **Adaptive conformal prediction keeps its guarantee under shift.** A fixed split-conformal
+  margin drops to 84% coverage on severe traffic. Adaptive Conformal Inference (ACI) holds the
+  90% target by widening the margin online.
+- **A conformal safety shield fixes the merge.** Under severe shift, collisions fall from 42%
+  (PPO) to 30% (point forecasts), 20% (split conformal) and **13% (ACI)**, while completed
+  merges *rise* from 58% to 83%.
+- **A one-step shield is not enough at intersections.** Conformal margins cut collisions but
+  freeze the car in dense crossing traffic. A forecast-only shield is the best trade-off there,
+  and multi-step planning is the open problem.
 
 ![PPO vs PPO + ACI shield on the merge under severe traffic shift](docs/assets/merge_severe_aci.gif)
 
@@ -67,6 +84,7 @@ python scripts/benchmark.py --scenario intersection --seeds 0 1 2   # multi-seed
 python scripts/benchmark.py --scenario intersection --reuse --shifts nominal mild severe
 python scripts/train_predictor.py --scenario intersection          # trajectory dataset + GRU
 python scripts/calibrate.py --scenario intersection                # conformal calibration
+python scripts/conformal_analysis.py --scenario intersection       # gamma sweep + coverage plot
 python scripts/benchmark.py --scenario merge --reuse --shifts nominal severe --shield
 python scripts/make_replay.py --scenario merge --shift severe --mode aci   # side-by-side GIF
 ```
@@ -164,9 +182,11 @@ exactly when traffic becomes aggressive.
 
 ## Conformal calibration
 
-Each forecast is wrapped in a tube whose radius grows with the horizon. The tube's radius at
-horizon *k* is *q* times the typical GRU error at *k*, measured on training data. A prediction
-counts as covered only if the vehicle's entire 2 s future stays inside the tube.
+Each forecast is wrapped in a box-shaped tube aligned with the vehicle's heading. The
+half-widths at horizon *k* are *q* times the typical along-track and cross-track GRU error at *k*,
+measured on training data. Speed uncertainty and steering uncertainty differ, so they are sized
+separately. A prediction counts as covered only if the vehicle's entire 2 s future stays inside
+the tube.
 
 - **Split conformal.** *q* is the finite-sample (1 − α) quantile of tube scores on a held-out
   nominal calibration set. If test data looks like calibration data (exchangeability), coverage
@@ -177,21 +197,43 @@ counts as covered only if the vehicle's entire 2 s future stays inside the tube.
   hits slowly tighten it. Outcomes are only revealed 2 s after the prediction, as they would be
   online.
 
-Coverage of the true 2 s trajectory, with α = 0.1 (target 90%) and γ = 0.005:
+Coverage of the true 2 s trajectory, with α = 0.1 (target 90%) and γ = 0.005. Tube sizes are
+along-track × cross-track half-widths at 2 s:
 
-| Scenario | Traffic | Split conformal coverage | Split radius at 2 s | ACI coverage | ACI mean radius at 2 s |
+| Scenario | Traffic | Split conformal coverage | Split tube at 2 s | ACI coverage | ACI mean tube at 2 s |
 |---|---|---|---|---|---|
-| Intersection | nominal | 90.6% | 5.40 m | 90.0% | 5.60 m |
-| Intersection | mild | 87.8% | 5.40 m | 90.0% | 6.78 m |
-| Intersection | severe | **83.5%** | 5.40 m | **90.0%** | 7.89 m |
-| Merge | nominal | 89.8% | 6.21 m | 90.0% | 6.40 m |
-| Merge | mild | 89.5% | 6.21 m | 90.0% | 6.48 m |
-| Merge | severe | **87.0%** | 6.21 m | **90.0%** | 7.19 m |
+| Intersection | nominal | 90.7% | 5.9 × 4.6 m | 90.0% | 6.0 × 4.7 m |
+| Intersection | mild | 87.8% | 5.9 × 4.6 m | 90.0% | 7.4 × 5.8 m |
+| Intersection | severe | **83.9%** | 5.9 × 4.6 m | **90.0%** | 8.4 × 6.7 m |
+| Merge | nominal | 89.8% | 6.8 × 5.0 m | 90.0% | 7.2 × 5.3 m |
+| Merge | mild | 89.1% | 6.8 × 5.0 m | 90.0% | 7.4 × 5.4 m |
+| Merge | severe | **86.3%** | 6.8 × 5.0 m | **89.9%** | 8.6 × 6.2 m |
 
 Split conformal is well calibrated on nominal traffic but under-covers once drivers become
-aggressive. At the severe intersection, misses rise from 10% to 16.5%. ACI keeps coverage at
-90% under every shift by widening the tube, by 46% at the severe intersection. That widened
-tube is the safety margin the shield will use.
+aggressive. At the severe intersection, misses rise from 10% to 16%. ACI keeps coverage at 90%
+under every shift by widening the tube, by 44% along-track at the severe intersection. That
+widened tube is the safety margin the shield uses.
+
+![Rolling coverage when traffic shifts from nominal to severe](docs/assets/coverage_intersection.png)
+
+The test stream above is nominal episodes followed by severe ones, replayed in time order. When
+traffic turns severe, the fixed tube's rolling coverage falls to 75–85%. ACI widens its tube
+(bottom panel) and returns to the target. The spikes in the lower panel are a known ACI
+behaviour: after a burst of misses, α<sub>t</sub> drops below 0 and the tube jumps to the
+largest calibration score until hits bring it back.
+
+**Step size γ** (`scripts/conformal_analysis.py`). Worst-window coverage is the minimum over any
+1,000 consecutive predictions; it exposes stretches that the average hides.
+
+| γ | Intersection: severe coverage / worst window / mean q | Merge: severe coverage / worst window / mean q |
+|---|---|---|
+| split CP | 83.9% / 75.1% / 6.15 | 86.3% / 79.1% / 6.18 |
+| 0.001 | 89.9% / 83.5% / 6.90 | 89.8% / 84.4% / 6.86 |
+| **0.005** | 90.0% / 85.4% / 7.44 | 90.0% / 86.3% / 7.13 |
+| 0.02 | 90.0% / 85.5% / 12.97 | 90.0% / 87.3% / 9.96 |
+
+Smaller γ adapts too slowly, so its worst windows are lower. Larger γ barely improves the
+worst window but inflates the tube by up to 75%. γ = 0.005 is the knee of that trade-off.
 
 ## Safety shield
 
@@ -230,6 +272,11 @@ fraction of decisions where the shield replaced the policy's action.
 | nominal | PPO + point shield | 1% ± 0% | 99% ± 0% | 0% | 20.18 | 2% |
 | nominal | PPO + split-CP shield | **0%** | **100%** | 0% | 19.41 | 13% |
 | nominal | PPO + ACI shield | **0%** | **100%** | 0% | 19.34 | 19% |
+| mild | Rule-based | 15% ± 3% | 85% ± 3% | 0% | 21.56 | – |
+| mild | PPO | 17% ± 1% | 83% ± 1% | 0% | 20.34 | – |
+| mild | PPO + point shield | 6% ± 1% | 94% ± 1% | 0% | 20.22 | 2% |
+| mild | PPO + split-CP shield | **2% ± 2%** | 97% ± 2% | 0% | 19.64 | 8% |
+| mild | PPO + ACI shield | **2% ± 2%** | **98% ± 1%** | 1% | 19.42 | 19% |
 | severe | Rule-based | 47% ± 1% | 53% ± 1% | 0% | 21.48 | – |
 | severe | PPO | 42% ± 2% | 58% ± 2% | 0% | 20.27 | – |
 | severe | PPO + point shield | 30% ± 1% | 70% ± 1% | 0% | 19.77 | 7% |
@@ -245,6 +292,11 @@ fraction of decisions where the shield replaced the policy's action.
 | nominal | PPO + point shield | 25% ± 1% | **61% ± 2%** | 14% | 6.49 | 23% |
 | nominal | PPO + split-CP shield | 18% ± 3% | 28% ± 1% | 54% | 3.46 | 59% |
 | nominal | PPO + ACI shield | 20% ± 4% | 29% ± 3% | 51% | 3.59 | 59% |
+| mild | Rule-based | 20% ± 3% | 39% ± 1% | 41% | 3.13 | – |
+| mild | PPO | 51% ± 5% | 49% ± 5% | 0% | 8.58 | – |
+| mild | PPO + point shield | 37% ± 2% | **58% ± 3%** | 6% | 6.56 | 24% |
+| mild | PPO + split-CP shield | 33% ± 4% | 28% ± 1% | 40% | 3.54 | 59% |
+| mild | PPO + ACI shield | 34% ± 1% | 22% ± 4% | 44% | 3.36 | 62% |
 | severe | Rule-based | 43% ± 1% | 36% ± 0% | 21% | 3.21 | – |
 | severe | PPO | 53% ± 4% | 47% ± 4% | 0% | 8.59 | – |
 | severe | PPO + point shield | 46% ± 4% | 49% ± 1% | 5% | 6.40 | 27% |
@@ -269,6 +321,29 @@ fraction of decisions where the shield replaced the policy's action.
   plan multi-step maneuvers such as committing to clear the junction. At intersections, a
   conformal margin needs a planner that reasons about gaps over time, not just a per-step action
   filter. This is the main open direction.
+- **Ablation: a planning backup controller (Simplex architecture).** Handing control to the
+  rule-based gap-acceptance policy, which stops *before* the junction, does not escape the
+  trade-off. This was tested on the intersection with a single PPO seed and 60 episodes. If the
+  backup's action must still pass the tube check, ACI-shield collisions fall slightly (20% →
+  17%) and completion rises (30% → 37%). If the backup is trusted outright, freezing drops
+  (completion 52%) but collisions rise (25%), because the rule itself fails under aggressive
+  traffic. The option is available as `SafetyShield(..., backup=..., trust_backup=...)` and
+  shown in notebook 05.
+
+**Robustness: 2\u00d7 longer PPO training.** The full shield benchmark was repeated with PPO trained
+for 60k steps instead of 30k (3 seeds \u00d7 100 episodes, `--model-tag _60k`). Collision /
+completion:
+
+| Scenario, traffic | PPO | + point | + split-CP | + ACI |
+|---|---|---|---|---|
+| Merge, nominal | 5% / 95% | 1% / 99% | 0% / 100% | 0% / 99% |
+| Merge, severe | 38% / 62% | 26% / 74% | 18% / 78% | **12% / 84%** |
+| Intersection, nominal | 49% / 51% | 28% / 56% | 22% / 24% | 22% / 26% |
+| Intersection, severe | 54% / 46% | 47% / 46% | 53% / 25% | 56% / 16% |
+
+Every conclusion holds. On the merge, the ordering point > split > ACI is unchanged. At the
+intersection, PPO still converges to always accelerating, which confirms that its reckless
+policy comes from the reward and not from undertraining.
 
 ## Project structure
 
@@ -286,8 +361,10 @@ src/conformal_nav/
   trajectories.py   sub-step trajectory recording and prediction samples
   viz.py            episode recording to GIF
 scripts/            command-line entry points
-notebooks/          interactive walkthroughs
+notebooks/          walkthroughs: 01 baselines, 02 traffic shift, 03 trajectory prediction,
+                    04 conformal calibration, 05 shielded driving
 tests/              pytest suite
+.github/workflows/  CI: pytest on every push
 ```
 
 ## License

@@ -106,9 +106,13 @@ class SafetyShield:
     mode="aci":   tube sized by Adaptive Conformal Inference, updated online as outcomes arrive.
     """
 
-    def __init__(self, policy, env: TrajectoryRecorder, scenario: str, mode: str, run_dir="runs"):
+    def __init__(self, policy, env: TrajectoryRecorder, scenario: str, mode: str, run_dir="runs",
+                 backup=None, trust_backup: bool = False):
+        """backup: optional fallback controller (Simplex). If trust_backup, its action is executed
+        as soon as the policy's action is unsafe; otherwise it is tried first and also checked."""
         assert mode in MODES, mode
         self.policy, self.env, self.mode = policy, env, mode
+        self.backup, self.trust_backup = backup, trust_backup
         pcfg, self.scfg = load_config("predictor"), load_config("shield")
         sim_hz = env.unwrapped.config["simulation_frequency"]
         self.future = pcfg["future"]
@@ -160,7 +164,8 @@ class SafetyShield:
         if ego is not self._ego:
             self._ego = _install_brake_hook(ego)
         # Candidates from least to most cautious; the policy's own choice comes first.
-        candidates = list(dict.fromkeys([self.action_names[proposed]] + self.fallback))
+        backup = [self.action_names[self.backup(obs)]] if self.backup else []
+        candidates = list(dict.fromkeys([self.action_names[proposed]] + backup + self.fallback))
         best, best_key, ego_paths = None, None, {}
         for rank, name in enumerate(candidates):
             pos, head = ego_path(ego, name, self.times[: self.n_check],
@@ -169,7 +174,7 @@ class SafetyShield:
             hits = (boxes_overlap(pos, head, centers, headings, half_widths)
                     if len(centers) else np.zeros(self.n_check, bool))
             first_violation = int(np.argmax(hits)) if hits.any() else self.n_check
-            if first_violation == self.n_check:
+            if first_violation == self.n_check or (self.trust_backup and backup and name == backup[0]):
                 best = name
                 break
             # No safe action yet: keep the one that stays clear longest (ties -> more cautious).
